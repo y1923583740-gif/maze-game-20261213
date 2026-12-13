@@ -1,0 +1,144 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Last Chorus Maze</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1026;color:#f5ecd7;font-family:Georgia,'Times New Roman',serif;display:flex;justify-content:center;min-height:100vh;background:radial-gradient(1000px 600px at 50% -10%,#2a3566,#0b1026 65%)}
+main{width:min(1180px,97vw);padding:18px 10px 26px}h1{margin:2px 0 2px;font-size:42px;letter-spacing:.5px;color:#ffd977;text-shadow:0 2px 18px #0008}
+.sub{color:#c9c3e8;font-style:italic;margin-bottom:12px}.wrap{display:flex;gap:16px;align-items:flex-start}
+canvas#game{background:#141b3d;border:3px solid #ffd977;border-radius:14px;box-shadow:0 18px 50px #000a;max-width:100%}
+aside{width:250px;flex:none;background:#151c42cc;border:1px solid #ffffff2a;border-radius:14px;padding:14px}
+.stat{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #ffffff1c;font-size:18px}.stat b{color:#ffd977;font-variant-numeric:tabular-nums}
+button{background:#ffd977;color:#241a05;border:0;border-radius:9px;padding:10px 14px;font:700 16px Georgia;cursor:pointer;width:100%;margin-top:12px}button:hover{background:#ffe49a}
+.keys{color:#c9c3e8;line-height:1.55;font-size:15px;margin-top:12px}kbd{background:#ffffff22;border-radius:4px;padding:1px 6px;font-family:inherit}
+#msg{min-height:52px;color:#ffe9ad;font-size:17px;line-height:1.4;margin-top:10px}
+canvas#map{width:100%;background:#0d1330;border:1px solid #ffffff2a;border-radius:9px}
+@media(max-width:900px){.wrap{flex-direction:column}aside{width:100%}}
+</style></head><body><main>
+<h1>♪ The Last Chorus Maze</h1>
+<div class="sub">The encore is locked behind three lost notes. Find them, then reach the golden exit — before the house lights come up.</div>
+<div class="wrap">
+<canvas id="game" width="820" height="620"></canvas>
+<aside>
+<div class="stat"><span>Level</span><b id="level">1 / 3</b></div>
+<div class="stat"><span>Time</span><b id="time">0:00.0</b></div>
+<div class="stat"><span>Steps</span><b id="steps">0</b></div>
+<div class="stat"><span>Notes</span><b id="notes">♪ ♪ ♪</b></div>
+<div class="stat"><span>Map explored</span><b id="explored">0%</b></div>
+<div class="stat"><span>Best run</span><b id="best">—</b></div>
+<div id="msg">Collect all three notes to unlock the exit.</div>
+<canvas id="map" width="220" height="220"></canvas>
+<button id="restart">↻ New run (R)</button>
+<button id="sound">Sound: on (M)</button>
+<div class="keys"><kbd>WASD</kbd> / <kbd>←↑↓→</kbd> move · click a corridor to walk there<br><kbd>Shift</kbd> hurry · <kbd>R</kbd> restart · <kbd>M</kbd> mute<br>Each note you collect plays the next note of the chorus.</div>
+</aside></div></main>
+<script>
+const cv=document.getElementById('game'),ctx=cv.getContext('2d'),mp=document.getElementById('map'),mctx=mp.getContext('2d');
+const $=id=>document.getElementById(id);
+const LEVELS=[{w:19,h:15},{w:23,h:17},{w:27,h:19}];
+let level=0,grid,W,H,px,py,exit,notes,seen,steps,started,elapsed,running,won,path=[],sound=true,trail=[];
+const SCALE=[523.25,587.33,659.25,783.99,880,1046.5];let audio=null,noteIdx=0;
+function beep(f,d=.18,g=.12){if(!sound)return;try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();const o=audio.createOscillator(),v=audio.createGain();o.type='sine';o.frequency.value=f;v.gain.setValueAtTime(g,audio.currentTime);v.gain.exponentialRampToValueAtTime(.001,audio.currentTime+d);o.connect(v).connect(audio.destination);o.start();o.stop(audio.currentTime+d)}catch(e){}}
+function gen(lv){
+ const {w,h}=LEVELS[lv];W=w;H=h;grid=Array.from({length:H},()=>Array(W).fill(1));
+ const stack=[[1,1]];grid[1][1]=0;
+ while(stack.length){const[x,y]=stack[stack.length-1];const dirs=[[2,0],[-2,0],[0,2],[0,-2]].filter(([dx,dy])=>x+dx>0&&y+dy>0&&x+dx<W-1&&y+dy<H-1&&grid[y+dy][x+dx]===1);
+  if(!dirs.length){stack.pop();continue}const[dx,dy]=dirs[Math.random()*dirs.length|0];grid[y+dy/2][x+dx/2]=0;grid[y+dy][x+dx]=0;stack.push([x+dx,y+dy])}
+ // knock a few loops so routes can be planned, not just backtracked
+ for(let i=0;i<W*H/55;i++){const x=1+(Math.random()*(W-2)|0),y=1+(Math.random()*(H-2)|0);if(grid[y][x]===1&&((grid[y][x-1]===0&&grid[y][x+1]===0)||(grid[y-1]&&grid[y+1]&&grid[y-1][x]===0&&grid[y+1][x]===0)))grid[y][x]=0}
+ px=1;py=1;exit={x:W-2,y:H-2};seen=new Set();trail=[];path=[];
+ const far=[];for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++)if(grid[y][x]===0&&Math.abs(x-1)+Math.abs(y-1)>W*.55&&!(x===exit.x&&y===exit.y))far.push([x,y]);
+ notes=[];while(notes.length<3&&far.length){const i=Math.random()*far.length|0;const[x,y]=far.splice(i,1)[0];if(notes.every(n=>Math.abs(n.x-x)+Math.abs(n.y-y)>5))notes.push({x,y,got:false})}
+ reveal();update();
+}
+function reveal(){for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++)if(Math.abs(dx)+Math.abs(dy)<=4&&grid[py+dy]&&grid[py+dy][px+dx]!==undefined)seen.add((px+dx)+','+(py+dy))}
+function fmt(t){const m=t/60000|0,s=(t%60000)/1000;return m+':'+s.toFixed(1).padStart(4,'0')}
+function update(){
+ $('level').textContent=(level+1)+' / 3';$('steps').textContent=steps;
+ $('notes').textContent=notes.map(n=>n.got?'♪':'·').join(' ')+'  '+notes.filter(n=>n.got).length+'/3';
+ const open=grid.flat().filter(c=>c===0).length,seenOpen=[...seen].filter(k=>{const[x,y]=k.split(',').map(Number);return grid[y]&&grid[y][x]===0}).length;
+ $('explored').textContent=Math.round(seenOpen/open*100)+'%';
+ const best=localStorage.getItem('lastChorusBest');$('best').textContent=best?fmt(+best):'—';
+}
+function newRun(){level=0;steps=0;elapsed=0;started=null;running=true;won=false;noteIdx=0;$('msg').textContent='Collect all three notes to unlock the exit.';gen(0);draw()}
+function move(dx,dy){
+ if(!running||won)return;const nx=px+dx,ny=py+dy;if(!grid[ny]||grid[ny][nx]===1){beep(130,.07,.05);return}
+ if(!started)started=performance.now()-elapsed;
+ trail.push([px,py]);px=nx;py=ny;steps++;reveal();
+ const n=notes.find(n=>!n.got&&n.x===px&&n.y===py);
+ if(n){n.got=true;beep(SCALE[noteIdx++%SCALE.length],.45,.16);$('msg').textContent=notes.every(n=>n.got)?'The chorus is whole — the golden exit is open!':'Note found! '+(3-notes.filter(n=>n.got).length)+' to go.'}
+ if(px===exit.x&&py===exit.y){
+   if(notes.every(n=>n.got)){beep(1046.5,.5,.16);setTimeout(()=>beep(1318.5,.6,.16),160);
+     if(level<2){level++;$('msg').textContent='Level clear! The next verse is deeper…';gen(level)}
+     else{won=true;running=false;const total=elapsed;const best=localStorage.getItem('lastChorusBest');if(!best||total<+best)localStorage.setItem('lastChorusBest',total);
+       $('msg').innerHTML='★ <b>Encore!</b> All three levels in '+fmt(total)+' · '+steps+' steps. Press R to run it again.'}
+   }else $('msg').textContent='The exit is locked — '+(3-notes.filter(n=>n.got).length)+' note(s) still missing.';
+ }
+ update();draw();
+}
+function bfs(tx,ty){const q=[[px,py]],prev=new Map([[px+','+py,null]]);
+ while(q.length){const[x,y]=q.shift();if(x===tx&&y===ty){const p=[];let k=x+','+y;while(prev.get(k)){p.unshift(k.split(',').map(Number));k=prev.get(k)}return p}
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+dx,ny=y+dy,k=nx+','+ny;if(grid[ny]&&grid[ny][nx]===0&&!prev.has(k)){prev.set(k,x+','+y);q.push([nx,ny])}}}return[]}
+cv.addEventListener('click',e=>{const r=cv.getBoundingClientRect(),cs=Math.min(cv.width/W,cv.height/H),ox=(cv.width-cs*W)/2,oy=(cv.height-cs*H)/2;
+ const tx=((e.clientX-r.left)*cv.width/r.width-ox)/cs|0,ty=((e.clientY-r.top)*cv.height/r.height-oy)/cs|0;
+ if(grid[ty]&&grid[ty][tx]===0)path=bfs(tx,ty)});
+const keys={};addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(e.key.toLowerCase()==='r')newRun();if(e.key.toLowerCase()==='m')toggleSound();
+ if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase()))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+function toggleSound(){sound=!sound;$('sound').textContent='Sound: '+(sound?'on':'off')+' (M)'}
+$('restart').onclick=newRun;$('sound').onclick=toggleSound;
+let lastMove=0;
+function loop(t){
+ if(running&&started)elapsed=t-started;$('time').textContent=fmt(elapsed);
+ const fast=keys['shift']?70:130;
+ if(t-lastMove>fast){let d=null;
+  if(keys['arrowup']||keys['w'])d=[0,-1];else if(keys['arrowdown']||keys['s'])d=[0,1];
+  else if(keys['arrowleft']||keys['a'])d=[-1,0];else if(keys['arrowright']||keys['d'])d=[1,0];
+  if(d){path=[];move(d[0],d[1]);lastMove=t}
+  else if(path.length){const[nx,ny]=path.shift();move(nx-px,ny-py);lastMove=t}}
+ draw();requestAnimationFrame(loop);
+}
+function draw(){
+ const cs=Math.min(cv.width/W,cv.height/H),ox=(cv.width-cs*W)/2,oy=(cv.height-cs*H)/2;
+ ctx.clearRect(0,0,cv.width,cv.height);
+ const g=ctx.createRadialGradient(ox+px*cs,oy+py*cs,cs,ox+px*cs,oy+py*cs,cs*9);
+ g.addColorStop(0,'#232c5e');g.addColorStop(1,'#10163a');ctx.fillStyle=g;ctx.fillRect(0,0,cv.width,cv.height);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const X=ox+x*cs,Y=oy+y*cs,known=seen.has(x+','+y);
+  if(grid[y][x]===1){ctx.fillStyle=known?'#3d4a8f':'#252e63';ctx.fillRect(X+1,Y+1,cs-2,cs-2);
+   ctx.fillStyle=known?'#5566b8':'#313b78';ctx.fillRect(X+1,Y+1,cs-2,Math.max(3,cs*.18))}
+  else{ctx.fillStyle=known?'#1a2150':'#141b42';ctx.fillRect(X,Y,cs,cs)}}
+ ctx.fillStyle='#ffd97755';for(const[x,y]of trail)ctx.beginPath(),ctx.arc(ox+(x+.5)*cs,oy+(y+.5)*cs,cs*.09,0,7),ctx.fill();
+ // exit
+ const open=notes.every(n=>n.got),EX=ox+exit.x*cs,EY=oy+exit.y*cs;
+ ctx.fillStyle=open?'#ffd977':'#8a7a4a';ctx.fillRect(EX+cs*.14,EY+cs*.08,cs*.72,cs*.84);
+ ctx.fillStyle='#241a05';ctx.font='bold '+cs*.62+'px Georgia';ctx.textAlign='center';ctx.fillText(open?'★':'🔒',EX+cs/2,EY+cs*.72);
+ ctx.fillStyle='#ffe9ad';ctx.font='bold '+Math.max(11,cs*.34)+'px Georgia';ctx.fillText('EXIT',EX+cs/2,EY-4);
+ for(const n of notes)if(!n.got){const X=ox+(n.x+.5)*cs,Y=oy+(n.y+.5)*cs+Math.sin(performance.now()/300+n.x)*2;
+  ctx.fillStyle='#ff9ecb';ctx.shadowColor='#ff9ecb';ctx.shadowBlur=14;ctx.font='bold '+cs*.85+'px Georgia';ctx.fillText('♪',X,Y+cs*.3);ctx.shadowBlur=0}
+ // player: a little lantern singer
+ const X=ox+(px+.5)*cs,Y=oy+(py+.5)*cs;
+ const glow=ctx.createRadialGradient(X,Y,2,X,Y,cs*2.6);glow.addColorStop(0,'#ffd97766');glow.addColorStop(1,'#ffd97700');
+ ctx.fillStyle=glow;ctx.beginPath();ctx.arc(X,Y,cs*2.6,0,7);ctx.fill();
+ ctx.fillStyle='#ffd977';ctx.beginPath();ctx.arc(X,Y,cs*.34,0,7);ctx.fill();
+ ctx.fillStyle='#241a05';ctx.font='bold '+cs*.5+'px Georgia';ctx.fillText('♪',X,Y+cs*.18);
+ if(won){ctx.fillStyle='#0b1026cc';ctx.fillRect(0,0,cv.width,cv.height);ctx.fillStyle='#ffd977';ctx.font='bold 54px Georgia';
+  ctx.fillText('★ ENCORE ★',cv.width/2,cv.height/2-20);ctx.fillStyle='#f5ecd7';ctx.font='26px Georgia';
+  ctx.fillText(fmt(elapsed)+'  ·  '+steps+' steps',cv.width/2,cv.height/2+30);ctx.font='20px Georgia';ctx.fillText('Press R for another run',cv.width/2,cv.height/2+70)}
+ drawMap();
+}
+function drawMap(){const cs=Math.min(mp.width/W,mp.height/H),ox=(mp.width-cs*W)/2,oy=(mp.height-cs*H)/2;
+ mctx.clearRect(0,0,mp.width,mp.height);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(seen.has(x+','+y)){mctx.fillStyle=grid[y][x]?'#46539c':'#232c5e';mctx.fillRect(ox+x*cs,oy+y*cs,cs,cs)}
+ mctx.fillStyle='#ff9ecb';for(const n of notes)if(!n.got&&seen.has(n.x+','+n.y))mctx.fillRect(ox+n.x*cs,oy+n.y*cs,cs,cs);
+ mctx.fillStyle='#ffd977';mctx.fillRect(ox+exit.x*cs-1,oy+exit.y*cs-1,cs+2,cs+2);
+ mctx.fillStyle='#fff';mctx.beginPath();mctx.arc(ox+(px+.5)*cs,oy+(py+.5)*cs,Math.max(3,cs*.45),0,7);mctx.fill();
+ mctx.fillStyle='#c9c3e8';mctx.font='12px Georgia';mctx.textAlign='left';mctx.fillText('map fills as you explore',6,mp.height-6);
+}
+// staged states for screenshots (?shot=mid|exit|win) — real renders of this code
+newRun();requestAnimationFrame(loop);
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot){const walk=(tx,ty)=>{for(const[x,y]of bfs(tx,ty))move(x-px,y-py)};
+ if(shot==='mid'){walk(notes[0].x,notes[0].y);walk(W>>1,H>>1)}
+ if(shot==='exit'){for(const n of[...notes])walk(n.x,n.y);walk(exit.x-2,exit.y)}
+ if(shot==='win'){for(let l=0;l<3;l++){for(const n of[...notes])walk(n.x,n.y);walk(exit.x,exit.y)}}
+ elapsed=steps*380;started=performance.now()-elapsed;$('time').textContent=fmt(elapsed);if(won)$('msg').innerHTML='★ <b>Encore!</b> All three levels in '+fmt(elapsed)+' · '+steps+' steps. Press R to run it again.';update();draw();}
+</script></body></html>
